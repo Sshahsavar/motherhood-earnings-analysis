@@ -1,0 +1,317 @@
+---
+title: "How timing of motherhood effects earning?"
+output: 
+  html_document:
+    df_print: paged
+  pdf_document:
+    latex_engine: xelatex
+    extra_dependencies: ["float", "booktabs", "longtable"]
+header-includes:
+   - \usepackage{graphicx}
+   - \usepackage{geometry}
+   - \geometry{margin=1in}
+date: "2026-04-05"
+---
+
+
+# 1. Introduction 
+
+Motherhood represents a pivotal juncture in a woman's life cycle, often necessitating a complex recalibration of time allocation between domestic labor and market-oriented activities. In the field of labor economics, the "Motherhood Wage Penalty" is a well-documented phenomenon, yet the specific role of the age at first birth (AFB) (identified in this study as the variable farage1)remains a critical area of inquiry. The timing of the first child significantly influences a woman’s ability to accumulate human capital. The early childbearing can disrupt formal education , early career and leading to lower lifetime earnings.
+Conversely, delaying motherhood allows for more extensive schooling and the establishment of a career trajectory before the inevitable "career hit" associated with child-rearing. This subject is of paramount importance because it speaks to the structural gender pay gap and the efficiency of labor markets. If women are penalized for the timing of their biological choices, it suggests a market friction where human capital is underutilized. Furthermore, as social norms shift and the average age of first-time mothers continues to rise globally, understanding the economic incentives and consequences of this delay is essential for both individual decision-making and the design of public policies such as paid parental leave and subsidized childcare. This report seeks to quantify these effects, isolating the impact of birth timing from other confounding variables such as education and marital status.
+The empirical findings of this report reveal a profound shift in the demographic landscape of motherhood between 1995 and 2024. A descriptive analysis of the data indicates that women are progressively delaying their first birth. In 1995, approximately 75% of women in the sample had become mothers by the age of 25. By 2012, that same threshold was not reached until age 30, a trend that has persisted into 2024. This delay is inextricably linked to educational attainment; there is a clear positive correlation between years of schooling and the age at first birth. Women with graduate degrees, for instance, delay their first child by nearly seven years compared to those who do not complete high school.
+The regression analysis confirms that the age at first birth has a statistically significant positive effect on real earnings. Initial models show that for every additional year a woman delays her first child, her real earnings increase by approximately 2%. However, this effect is heavily mediated by education. When controlling for educational attainment, the direct "age effect" of AFB drops to less than 1%, suggesting that a primary mechanism through which birth timing affects earnings is by facilitating higher levels of education.
+The labor participation results suggest a "sweet spot" for birth timing, with employment rates for women aged 40-50 peaking among those who had their first child at age 28. Finally, the comparative analysis between 1995 and 2024 suggests that while education remains a dominant predictor of earnings, its marginal impact has seen a slight decline over time, potentially due to the "degree preciation" or a narrowing of the wage gap within specific educational tiers.
+
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(haven)  
+library(fixest)
+library(modelsummary)
+library(kableExtra)
+library(scales) 
+library(ggplot2)
+library(dplyr)
+library(readr)
+library(readxl)
+```
+
+# 2. Data Source and Methodology
+
+## Source and Sample Construction 
+The primary data for this analysis is sourced from the IPUMS Current Population Survey (CPS) . Specifically, I utilize the Fertility Supplement , which provides detailed retrospective information on women’s childbearing histories, including the age at first birth. This is merged with the core CPS data, which contains essential labor market indicators such as weekly earnings, hours worked, and employment status. The fertility supplement is unique because it captures marital history and the specific timing of live births, allowing for the construction of the farage1 variable.
+The sample spans several decades, including 1995 and biennial periods from 2012 to 2024. This longitudinal span allows for an analysis of how the relationship between motherhood and earnings has evolved over a nearly 30-year period. To ensure the financial data is comparable across such a wide timeframe, I integrated Consumer Price Index (CPI) data from the Bureau of Labor Statistics (BLS) . All earnings variables were adjusted to June 2024 dollars, effectively removing the distorting effects of inflation and allowing for a "real" comparison of purchasing power across generations. The final cleaned dataset comprises 57,331 observations, providing a robust statistical foundation for the regression analysis.
+
+## Restrictions and Categorization 
+To maintain the integrity of the analysis, I imposed several critical restrictions. First, the sample is limited to women between the ages of 40 and 50. This range was selected because, by age 40, most women have completed their formal education and reached a period of "earnings stability." By age 50, we avoid the confounding effects of early retirement or age-related labor market exit.
+Furthermore, education was condensed into four distinct categories: Less than High School, High School Diploma, College, and Graduate Education. This simplification allows for a clearer interpretation of the returns to education and avoids the noise associated with specific credit counts. The farage1 variable was also grouped into subgroups to observe non-linear effects of birth timing. Finally, the state of residence was used as a clustering variable in the regressions. This accounts for the fact that labor market conditions, such as minimum wage laws and industry concentration, are correlated within states, ensuring that our standard errors are not understated.
+
+```{r}
+# Marege raw data with cpi:
+# read_csv handles .gz files natively
+raw <- read_csv(".../cps_00007.csv.gz")
+
+# Load cpi data
+cpi_df <- read_csv(".../cpi_data_cleaned.csv")
+
+# cleaning the cpi data 
+cpi_df <- cpi_df %>% 
+  select(Year , Jun)
+
+cpi_base <- cpi_df %>% 
+  filter(Year == 2024) %>% 
+  pull(Jun)
+
+cpi_df <- cpi_df %>% 
+  mutate(cpi_2024 = Jun /cpi_base) %>% 
+  select(-Jun) %>% 
+  rename(YEAR=Year  )
+
+#mergeing:
+
+raw <- raw %>% 
+  left_join(cpi_df %>% select(YEAR, cpi_2024), by = "YEAR")
+
+#cleaning:
+
+raw <- raw %>% 
+  filter(SEX == 2) %>% # just women
+  filter (40 <= AGE & AGE <= 50) %>% #age
+  filter(FRAGE1 != 999 ) %>% # drop null
+  mutate(FRAGE1 = as.integer(FRAGE1 / 12)) %>% #convert to year
+  filter(FRAGE1 <= 40) %>%  #be a mother before 40
+  
+  
+  mutate(
+    employed = ifelse(EMPSTAT>=10 & EMPSTAT<=12 ,
+                      "employed","unemployed") , #employment
+    RACE = as.factor(RACE), # race 
+    married = ifelse(MARST==1 | MARST==2 , "Married" , "Unmarried") , 
+    
+    educ_simple = factor(
+      case_when(
+        EDUC <= 60 ~ "Less than HS",
+        EDUC>60 & EDUC<80 ~ "High School",
+        EDUC>=80 & EDUC<=122 ~ "College",
+        EDUC>=123 & EDUC<=125 ~ "Graduate",
+        TRUE ~ "Unknown" 
+      ),
+      levels = c("Less than HS", "High School", "College", "Graduate", "Unknown")),
+    
+    #real Earning
+    EARNWEEK2 = ifelse(EARNWEEK2 == 999999.99, NA, EARNWEEK2),
+    real_earnweek =( EARNWEEK2 / cpi_2024) ,
+    log_earn = log(real_earnweek)
+  ) %>% 
+  rename(race = RACE , frage1 = FRAGE1 , age = AGE , year = YEAR ,  frsuppwt = FRSUPPWT , earnwt = EARNWT , statefip = STATEFIP)
+
+#save the data
+write.csv(raw, ".../raw.csv", row.names = FALSE)
+
+```
+
+```{r}
+df <- read.csv(".../raw.csv")
+
+# Reorder the factor levels
+df <- df %>%
+  mutate(educ_simple = fct_relevel(educ_simple, 
+                                   "Less than HS", 
+                                   "High School", 
+                                   "College", 
+                                   "Graduate"))
+```
+
+# 3. Results Section
+
+## Descriptive Analysis and Trends 
+The data reveals a striking transformation in the timing of motherhood across the study period. Figure 1 illustrates the Cumulative Distribution Function (CDF) of the age at first birth for different years. In the 1995 cohort (represented by the red line), the distribution is skewed heavily toward the younger ages. For these women, the transition to motherhood was a relatively early life event, with 75% of the sample having their first child by age 25.
+However, moving toward the 2012 and 2024 cohorts, we observe a significant rightward shift in the CDF. By 2012, the 75th percentile for age at first birth moved to age 30. This suggests a systemic delay in childbearing, likely driven by the expansion of professional opportunities for women and the increased necessity of dual-income households. By 2024 (the purple line), the trend toward later motherhood reached its peak, reflecting a society where "career-first" has become the dominant strategy for many women.
+
+
+```{r}
+
+  ggplot(aes(x = frage1, color = as.factor(year)), data = df %>% filter( year == 1995 | year == 2012 | year == 2018 | year == 2024)) +
+  stat_ecdf(geom = "line", linewidth = 1) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Cumulative Rate of Mothers age and Year (Figure 1)",
+    x = "Mothers' age at the birth of first child",
+    y = "Cumulative Rate (%)",
+    color = "Year"
+  ) +
+  geom_hline(yintercept = 0.75)+
+  # Clean look
+  theme_minimal()
+```
+
+
+## Education and Motherhood:
+The relationship between education and birth timing is further explored in Table 1 and Figure 2. There is a clear, monotonic relationship between the level of schooling and AFB.
+
+
+```{r}
+datasummary(educ_simple ~ frage1 * (Mean + SD + Median + N), 
+            data = df,
+            title = "Summary Statistics of Age at First Birth by Education (Table 1)")
+```
+
+As shown, women with graduate degrees wait nearly seven years longer to have their first child than those who did not finish high school. Figure 2 highlights the trade-off: women who become mothers at age 17 have less than a 5% chance of obtaining a graduate degree, with over 35% remaining at the high school diploma level. Conversely, for those who delay motherhood into their late 20s, the probability of holding a graduate degree increases exponentially. This illustrates the opportunity cost of early childbearing; the time and resources required for an infant are often at direct odds with the demands of advanced academic study.
+
+```{r}
+
+# 1. Calculate weighted percentages for each education category per age
+plot_data <- df %>%
+  filter(frage1 > 16 & frage1 < 40) %>%
+  group_by(frage1, educ_simple) %>%
+  summarise(weighted_count = sum(frsuppwt, na.rm = TRUE), .groups = 'drop_last') %>%
+  mutate(pct = weighted_count / sum(weighted_count)) %>%
+  ungroup()
+
+# 2. Generate the line plot
+ggplot(plot_data, aes(x = frage1, y = pct, color = educ_simple, group = educ_simple)) +
+  geom_line(size = 1) +
+  geom_point(size = 1.5) +
+  scale_y_continuous(labels = percent_format(), expand = c(0, 0), limits = c(0, NA)) +
+  scale_x_continuous(breaks = seq(17, 39, by = 2)) +
+  scale_color_brewer(palette = "Set1") +
+  labs(
+    title = "Distribution of Education Levels by Age at the first chid birth",
+    subtitle = "Weighted percentages for ages 17-39(Figure 2)",
+    x = "Age at the first chid birth",
+    y = "Percentage",
+    color = "Education Level"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top")
+```
+
+
+## Labor Force Participation and Earnings
+Figure 3 investigates the employment rate of women aged 40–50 based on their age at first birth. The data shows an inverted U-shaped relationship. The employment rate is lower for those who had children very early (teens) or very late (late 30s). The maximum employment rate is found among women who had their first child at age 28. This suggests that age 28 may be an "optimal" balance point, where a woman is old enough to have established herself in the workforce but young enough to return to full employment after the child’s infancy.
+
+
+
+```{r}
+
+
+# 1. Filter and Calculate weighted rates
+plot_data <- df %>%
+  filter(frage1 > 16 & frage1 < 40) %>%
+  group_by(frage1) %>%
+  summarise(
+    emp_rate = sum(frsuppwt[employed == "employed"], na.rm = TRUE) / 
+               sum(frsuppwt, na.rm = TRUE)
+  )
+
+# 2. Plot
+ggplot(plot_data, aes(x = frage1, y = emp_rate)) +
+  geom_line(size = 1, color = "#2c3e50") + 
+  geom_point(size = 2, color = "#e74c3c") +
+  scale_x_continuous(breaks = seq(17, 39, by = 2)) + 
+  scale_y_continuous(labels = percent_format()) +
+  labs(
+    title = "Weighted Employment Rate by Age",
+    subtitle = "Age range: 17 to 39 years (Figure 3)",
+    x = "Age (Years)",
+    y = "Employment Rate (%)"
+  ) +
+  theme_light()
+```
+
+Figure 4 examines real earnings (bi-weekly). There is a consistent upward slope: as the age at first birth increases, so do the real earnings at age 40–50. However, this raw correlation does not account for the fact that later-birth mothers are also more educated. To isolate the "pure" effect of timing, we must turn to the regression results.
+
+
+```{r}
+
+# 1. Calculate weighted mean earnings per age
+plot_data <- df %>%
+  filter(frage1 > 17 & frage1 < 40) %>%
+  filter(!is.na(real_earnweek), !is.na(earnwt)) %>%
+  group_by(frage1) %>%
+  summarise(
+    avg_earn = sum(real_earnweek * earnwt) / sum(earnwt),
+    .groups = 'drop'
+  )
+
+# 2. Create the plot
+ggplot(plot_data, aes(x = frage1, y = avg_earn)) +
+  geom_line(color = "#27ae60", size = 1.2) +
+  geom_point(color = "#27ae60", size = 2) +
+  # Formatting
+  scale_y_continuous(labels = scales::dollar_format()) + # Adds $ sign
+  scale_x_continuous(breaks = seq(17, 39, by = 2)) +
+  labs(
+    title = "Weighted Average Weekly Earnings by Age at the first childs birth ",
+    subtitle = "Figure 4 ",
+    x = "Age (frage1)",
+    y = "Real Weekly Earnings ($)",
+  ) +
+  theme_minimal()
+```
+
+## Regression Results:
+The regression analysis uses Log Real Earnings as the dependent variable. In the first model (Column 1), which controls for age, age squared, race, marital status, year and state as cluster, the coefficient for AFB is approximately 0.02. This implies that each additional year of delay in first birth is associated with a 2% increase in earnings, a result that is statistically significant.
+However, in Column 2, when we introduce the four education categories, the coefficient for farage1 drops significantly to less than 0.01. This is a crucial finding. It suggests that the "earning benefit" of delaying motherhood is largely explained by the fact that women who delay birth are able to stay in school longer. The returns to education are massive: compared to the baseline (Less than High School), having a high school diploma increases earnings by 32.1% (= 0.321), a college degree by 65.8% ( = 0.658), and graduate studies by 103.3% (= 1.033).
+Finally, comparing the results for 1995 (Column 3) and 2024 (Column 4) reveals that the impact of education, while still dominant, has decreased slightly over time. This may suggest that as more women obtain degrees, the "signal" of a degree is slightly less powerful than it was 30 years ago, or that other factors like workplace flexibility are beginning to play a larger role in determining earnings.
+
+
+
+```{r}
+controls <- " age + I(age^2)  + married + race"
+fixed <- "| year + statefip "
+
+models <- list(
+"first birth" = feols(formula(paste0("log_earn ~ frage1 +"
+                                     ,controls,fixed) ),
+                           data=df,
+                           cluster = ~ statefip,
+                           weights=~earnwt),
+"+ educ`" = feols(formula(paste0("log_earn ~ frage1 +"
+                                    ,"educ_simple+",controls,fixed) ),
+                           data=df,
+                           cluster = ~ statefip,
+                           weights=~earnwt),
+"1995 + educ" = feols(formula(paste0("log_earn ~ frage1 +","educ_simple+",controls,fixed) ),
+                           data=df%>%filter( year == 1995),
+                           cluster = ~ statefip,
+                           weights=~earnwt),
+"2024 + educ"=feols(formula(paste0("log_earn ~ frage1 +"
+                                          ,"educ_simple+",controls,fixed) ),
+                           data=df%>%filter(year == 2024),
+                           cluster = ~ statefip,
+                           weights=~earnwt)
+)
+
+var_labels <- c(
+  "frage1" = "Age at First Birth",
+  "educ_simpleHigh School" = "Education: High School",
+  "educ_simpleCollege" = "Education: College",
+  "educ_simpleGraduate" = "Education: Graduate Studies",
+  "married1" = "Married"
+#  ,"age" = "Age",
+#  "I(age^2)" = "Age2"
+)
+
+modelsummary(models, 
+             coef_map = var_labels,
+             stars = TRUE,        
+             vcov     = "HC1",
+             gof_omit = "[^R2|Num.Obs]",
+             title = "The Effect of Motherhood Timing and Education on Earnings")
+
+
+```
+
+
+# 4. Conclusion:
+
+The analysis presented in this report underscores the intricate link between reproductive timing and economic well-being. By examining over 57,000 observations across three decades, it is clear that "decision" regarding when to have a first child is one of the significant economic choices a woman will make. The trend toward delaying motherhood;moving from a median age in the early 20s in 1995 to the late 20s or early 30s in 2024 is not merely a social shift but a rational response to the labor market's demand for high human capital.
+The most vital takeaway from this study is the mediation effect of education. While a raw 2% earnings premium exists for every year motherhood is delayed, the vast majority of this premium is captured through the channel of educational attainment. When we hold education constant, the "pure" benefit of delaying motherhood shrinks considerably. This indicates that for a woman who has already completed her desired level of education, the marginal economic cost of having a child a year earlier may be relatively small. However, for a young woman whose education might be curtailed by an early birth, the long-term economic consequences are severe, often resulting in a 50% to 100% lower earning potential compared to her more educated peers.
+Furthermore, the discovery of an "optimal" age for labor force participation-age 28-suggests that there is a window where the trade-off between career establishment and biological reality is most efficiently managed. Policy implications from this data are clear: to close the gender wage gap, focus should remain on ensuring that early motherhood does not act as a barrier to completing higher education. Support systems that allow young mothers to remain in school, such as on-campus childcare or flexible degree paths, could mitigate the most damaging effects of early childbearing on lifetime earnings.
+In conclusion, the age at first birth serves as a powerful predictor of a woman’s economic trajectory, primarily because it dictates her window for human capital accumulation. As we look toward the future, the continued trend of delayed motherhood will likely contribute to higher average female earnings, though it may also present new demographic challenges. This report provides a quantitative basis for understanding these shifts and highlights the enduring power of education as the ultimate determinant of labor market success.
+
+
